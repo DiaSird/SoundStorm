@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SoundStorm</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+  <div class="window" id="window">
+    <!-- Title bar with window controls and unified toolbar -->
+    <header class="titlebar">
+      <div class="traffic">
+        <span class="light red" data-i18n-title="light.close"></span>
+        <span class="light yellow" data-i18n-title="light.minimize"></span>
+        <span class="light green" id="zoom" data-i18n-title="light.zoom"></span>
+      </div>
+      <div class="title">SoundStorm<span class="subtitle" id="subtitle" data-i18n="app.noModel"></span></div>
+      <div class="toolbar">
+        <div class="segmented" id="view-switch">
+          <button data-view="generate" class="active" data-i18n="tab.generate"></button>
+          <button data-view="train" data-i18n="tab.train"></button>
+        </div>
+        <div class="segmented small" id="lang-switch"></div>
+        <span class="badge" id="device-badge">—</span>
+        <button class="tool-btn" id="toggle-sidebar" data-i18n-title="toolbar.sidebar">
+          <svg viewBox="0 0 20 20">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" />
+            <line x1="7.5" y1="3.5" x2="7.5" y2="16.5" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="body">
+      <!-- Sidebar: model + history -->
+      <aside class="sidebar" id="sidebar">
+        <div class="side-section grow" data-side="train" hidden>
+          <div class="side-heading"><span data-i18n="side.configs"></span><button class="link" id="refresh-configs"
+              data-i18n="side.refresh"></button></div>
+          <ul class="history" id="config-list"></ul>
+        </div>
+        <div class="side-section grow" data-side="train" hidden>
+          <div class="side-heading"><span data-i18n="side.runs"></span><button class="link" id="refresh-runs"
+              data-i18n="side.refresh"></button></div>
+          <ul class="history" id="run-list"></ul>
+        </div>
+        <div class="side-section" data-side="generate">
+          <div class="side-heading" data-i18n="side.model"></div>
+          <select id="ckpt-select" class="field"></select>
+          <input id="ckpt-path" class="field" data-i18n-placeholder="side.ckptPath">
+          <div class="row">
+            <select id="device-select" class="field small">
+              <option value="" data-i18n="side.auto"></option>
+              <option value="cuda">GPU</option>
+              <option value="cpu">CPU</option>
+            </select>
+            <button class="btn" id="load-btn" data-i18n="side.load"></button>
+          </div>
+          <dl class="model-info" id="model-info"></dl>
+        </div>
+        <div class="side-section grow" data-side="generate">
+          <div class="side-heading"><span data-i18n="side.history"></span><button class="link" id="refresh-history"
+              data-i18n="side.refresh"></button></div>
+          <ul class="history" id="history"></ul>
+        </div>
+      </aside>
+
+      <!-- Train view: YAML editor + run monitor -->
+      <main class="content" data-view="train" hidden>
+        <section class="card">
+          <div class="card-head">
+            <h2><span data-i18n="train.config"></span><small id="config-title"></small></h2>
+            <div class="actions">
+              <button class="btn" id="config-format" data-i18n="train.format" title="Shift+Alt+F"></button>
+              <button class="btn" id="config-validate" data-i18n="train.validate"></button>
+              <button class="btn" id="config-save" data-i18n="train.save" title="Ctrl+S"></button>
+              <button class="btn" id="config-save-as" data-i18n="train.saveAs" title="Ctrl+Shift+S"></button>
+            </div>
+          </div>
+          <!-- Data folders: written into data.train_dir / data.val_dir of the YAML -->
+          <div class="dir-grid">
+            <span data-i18n="train.trainDir"></span>
+            <input class="field" id="train-dir" spellcheck="false" data-i18n-placeholder="train.trainDirHint">
+            <button class="btn" data-pick="train_dir" data-i18n="train.browse"></button>
+            <span></span>
+            <span data-i18n="train.valDir"></span>
+            <input class="field" id="val-dir" spellcheck="false" data-i18n-placeholder="train.valDirNone">
+            <button class="btn" data-pick="val_dir" data-i18n="train.browse"></button>
+            <button class="btn" id="val-dir-clear" data-i18n="train.noVal"></button>
+          </div>
+          <div class="code-editor">
+            <pre class="code-highlight" aria-hidden="true"><code></code></pre>
+            <textarea id="config-editor" class="code-input" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off"></textarea>
+            <div class="completion" hidden><ul></ul><div class="completion-doc"></div></div>
+          </div>
+          <p class="hint editor-hint" data-i18n="train.editorHint"></p>
+          <pre class="console short" id="validate-output" hidden></pre>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2><span data-i18n="train.run"></span><span class="badge" id="train-state"></span><small
+                id="train-elapsed"></small></h2>
+            <div class="actions">
+              <button class="btn danger" id="train-kill" data-i18n="train.kill" data-i18n-title="train.killHint"
+                disabled></button>
+              <button class="btn" id="train-interrupt" data-i18n="train.interrupt" data-i18n-title="train.interruptHint"
+                disabled></button>
+              <button class="btn" id="train-resume" data-i18n="train.resume" disabled></button>
+              <button class="btn primary" id="train-start" data-i18n="train.start"></button>
+            </div>
+          </div>
+          <!-- GPU and the estimated peak memory of the config in the editor -->
+          <div class="gpu-meter" id="gpu-meter" data-i18n-title="gpu.tooltip">
+            <div class="gpu-meter-head"><span id="gpu-name"></span><span id="gpu-usage"></span></div>
+            <div class="meter"><i id="gpu-bar"></i></div>
+            <p class="hint" id="gpu-detail"></p>
+          </div>
+          <p class="hint" data-i18n="train.hint"></p>
+          <div class="chart-wrap">
+            <canvas id="metrics-chart"></canvas>
+            <div class="legend" id="metrics-legend"></div>
+          </div>
+          <pre class="console" id="train-log"></pre>
+          <p class="hint" id="train-dir"></p>
+        </section>
+      </main>
+
+      <!-- Generate view -->
+      <main class="content" data-view="generate">
+        <section class="card">
+          <div class="card-head">
+            <h2><span data-i18n="input.title"></span><small data-i18n="input.sub"></small></h2>
+            <div class="actions">
+              <button class="btn" data-record="content" data-i18n="common.record"></button>
+              <label class="btn"><span data-i18n="common.file"></span><input type="file" accept="audio/*"
+                  data-file="content" hidden></label>
+            </div>
+          </div>
+          <div class="drop" data-drop="content">
+            <p data-i18n="input.drop"></p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2><span data-i18n="prompt.title"></span><small data-i18n="prompt.sub"></small></h2>
+            <div class="segmented" id="prompt-mode">
+              <button data-mode="none" class="active" data-i18n="prompt.none"></button>
+              <button data-mode="file" data-i18n="prompt.file"></button>
+              <button data-mode="head" data-i18n="prompt.head"></button>
+            </div>
+          </div>
+          <div class="mode-pane" data-pane="none">
+            <p class="hint" data-i18n="prompt.noneHint"></p>
+          </div>
+          <div class="mode-pane" data-pane="file" hidden>
+            <div class="actions inline">
+              <button class="btn" data-record="prompt" data-i18n="common.record"></button>
+              <label class="btn"><span data-i18n="common.file"></span><input type="file" accept="audio/*"
+                  data-file="prompt" hidden></label>
+            </div>
+            <div class="drop" data-drop="prompt">
+              <p data-i18n="prompt.drop"></p>
+            </div>
+          </div>
+          <div class="mode-pane" data-pane="head" hidden>
+            <label class="slider-row">
+              <span data-i18n="prompt.headLabel"></span>
+              <input type="range" id="prompt-seconds" min="0.5" max="10" step="0.5" value="3">
+              <output></output>
+            </label>
+            <p class="hint" data-i18n="prompt.headHint"></p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2 data-i18n="params.title"></h2>
+            <button class="link" id="reset-params" data-i18n="params.reset"></button>
+          </div>
+          <div class="grid">
+            <label class="slider-row"><span data-i18n="params.firstSteps"></span>
+              <input type="range" id="first-steps" min="1" max="32" value="16"><output></output></label>
+            <label class="slider-row"><span data-i18n="params.otherSteps"></span>
+              <input type="range" id="other-steps" min="1" max="8" value="1"><output></output></label>
+            <label class="slider-row"><span data-i18n="params.temperature"></span>
+              <input type="range" id="temperature" min="0" max="2" step="0.05" value="1"><output></output></label>
+            <div class="slider-row"><span data-i18n="params.seed"></span>
+              <div class="seed"><input type="number" id="seed" class="field" value="0">
+                <button class="btn icon" id="dice" data-i18n-title="params.random">⚄</button>
+              </div>
+            </div>
+            <label class="switch-row"><span data-i18n="params.greedy"></span>
+              <input type="checkbox" id="greedy" checked><i class="switch"></i></label>
+          </div>
+        </section>
+
+        <div class="generate-bar">
+          <span class="hint" id="generate-hint"></span>
+          <button class="btn primary" id="generate-btn" disabled></button>
+        </div>
+
+        <section class="card" id="result-card" hidden>
+          <div class="card-head">
+            <h2><span data-i18n="result.title"></span><small id="result-title"></small></h2>
+          </div>
+          <div id="players"></div>
+          <dl class="stats" id="stats"></dl>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Recording sheet -->
+  <div class="sheet-backdrop" id="record-sheet" hidden>
+    <div class="sheet">
+      <h3 data-i18n="rec.title"></h3>
+      <canvas id="level-meter" width="320" height="48"></canvas>
+      <p class="timer" id="record-timer"></p>
+      <div class="row end">
+        <button class="btn" id="record-cancel" data-i18n="rec.cancel"></button>
+        <button class="btn primary" id="record-stop" data-i18n="rec.stop"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- "Save as" sheet -->
+  <div class="sheet-backdrop" id="name-sheet" hidden>
+    <div class="sheet">
+      <h3 data-i18n="train.saveAsTitle"></h3>
+      <input class="field" id="name-input" placeholder="my_config">
+      <p class="hint" data-i18n="train.nameHint"></p>
+      <div class="row end">
+        <button class="btn" id="name-cancel" data-i18n="rec.cancel"></button>
+        <button class="btn primary" id="name-ok" data-i18n="train.save"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/static/i18n.js"></script>
+  <script src="/static/app.js"></script>
+  <script src="/static/yaml_editor.js"></script>
+  <script src="/static/train.js"></script>
+</body>
+
+</html>

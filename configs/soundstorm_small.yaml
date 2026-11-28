@@ -1,0 +1,71 @@
+# SoundStorm - small model with the proposed options (fits a 6 GB GPU).
+# Usage: python train.py fit -c configs/soundstorm_small.yaml
+#
+# Paper vs. proposal switches (see configs/soundstorm_paper.yaml for the paper values):
+#   model.conv_norm            paper: batch_norm | proposal: layer_norm
+#   model.ensure_masked_token  paper: false      | proposal: true
+#   data.min_duration          paper: 0.0        | proposal: 1.0
+seed_everything: 42
+trainer:
+  accelerator: auto
+  devices: 1
+  precision: bf16-mixed          # Ampere+ GPUs support bfloat16
+  max_steps: 200000
+  gradient_clip_val: 1.0
+  log_every_n_steps: 50
+  val_check_interval: 2000       # validate every N training steps
+  check_val_every_n_epoch: null  # required when val_check_interval counts steps
+  callbacks:
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        monitor: val/loss
+        save_top_k: 3
+        filename: "{step:08d}-{val/loss:.3f}"
+        auto_insert_metric_name: false
+    # Periodic checkpoint for resuming: keeps the newest one plus last.ckpt,
+    # so an interruption loses at most `every_n_train_steps` steps.
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 1000
+        save_top_k: 1
+        save_last: true
+        filename: "step{step:08d}"
+        auto_insert_metric_name: false
+    - class_path: pytorch_lightning.callbacks.LearningRateMonitor
+      init_args:
+        logging_interval: step
+model:
+  # Tokens: Mimi codebook 0 = semantic condition, codebooks 1..num_levels = targets.
+  num_levels: 7                  # 1 semantic + 7 acoustic = 8 Mimi codebooks
+  codebook_size: 2048
+  semantic_vocab_size: 2048
+  # Conformer size
+  dim: 512
+  depth: 8
+  num_heads: 8
+  ff_dim: 2048
+  kernel_size: 5
+  dropout: 0.1
+  # Proposed options
+  conv_norm: layer_norm          # padding-independent normalization
+  ensure_masked_token: true      # at least one masked token per example
+  codec_name: kyutai/mimi
+  codec_batch_size: 2            # waveforms per Mimi encode call (GPU memory)
+  # AdamW + linear warmup + cosine decay
+  lr: 0.0005
+  betas: [0.9, 0.98]
+  weight_decay: 0.01
+  warmup_steps: 2000
+  min_lr_ratio: 0.01
+  total_steps: null              # null = trainer.max_steps
+  val_mask_seed: 1234
+data:
+  train_dir: data/train          # any folder tree of .wav/.flac/.ogg files
+  val_dir: data/val              # null disables validation
+  sample_rate: 24000             # Mimi input rate
+  min_duration: 1.0              # random crop length ~ U[min_duration, max_duration]
+  max_duration: 30.0
+  val_max_duration: 10.0
+  batch_size: 8
+  num_workers: 4
+  pin_memory: true

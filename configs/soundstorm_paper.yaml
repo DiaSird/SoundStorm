@@ -1,0 +1,68 @@
+# SoundStorm - paper settings (Borsos et al. 2023, Sections 3 and 4.1).
+# Usage: python train.py fit -c configs/soundstorm_paper.yaml
+#
+# Conformer: 12 layers, 16 heads, dim 1024, FFN 4096, conv kernel 5, RoPE (~350M params).
+# Note: the paper used SoundStream (50 Hz, Q=12, 1024 codes) and w2v-BERT semantic
+# tokens. They are not public, so Mimi (12.5 Hz, 2048 codes) replaces both here.
+# This size will not train on a 6 GB GPU; use configs/soundstorm_small.yaml locally.
+seed_everything: 42
+trainer:
+  accelerator: auto
+  devices: auto
+  precision: bf16-mixed
+  max_steps: 1000000
+  gradient_clip_val: 1.0
+  log_every_n_steps: 100
+  val_check_interval: 5000
+  check_val_every_n_epoch: null
+  callbacks:
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        monitor: val/loss
+        save_top_k: 3
+        filename: "{step:08d}-{val/loss:.3f}"
+        auto_insert_metric_name: false
+    # Periodic checkpoint for resuming: keeps the newest one plus last.ckpt,
+    # so an interruption loses at most `every_n_train_steps` steps.
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 2000
+        save_top_k: 1
+        save_last: true
+        filename: "step{step:08d}"
+        auto_insert_metric_name: false
+    - class_path: pytorch_lightning.callbacks.LearningRateMonitor
+      init_args:
+        logging_interval: step
+model:
+  num_levels: 12                 # paper: Q = 12 RVQ levels
+  codebook_size: 2048
+  semantic_vocab_size: 2048
+  dim: 1024
+  depth: 12
+  num_heads: 16
+  ff_dim: 4096
+  kernel_size: 5
+  dropout: 0.1
+  # Paper-faithful options
+  conv_norm: batch_norm          # original Conformer convolution module
+  ensure_masked_token: false     # plain Bernoulli masking, as in the paper
+  codec_name: kyutai/mimi
+  codec_batch_size: 2            # waveforms per Mimi encode call (GPU memory)
+  lr: 0.0002
+  betas: [0.9, 0.98]
+  weight_decay: 0.01
+  warmup_steps: 10000
+  min_lr_ratio: 0.01
+  total_steps: null
+  val_mask_seed: 1234
+data:
+  train_dir: data/train
+  val_dir: data/val
+  sample_rate: 24000
+  min_duration: 0.0              # paper: random windows between 0 and 30 s
+  max_duration: 30.0
+  val_max_duration: 10.0
+  batch_size: 8
+  num_workers: 4
+  pin_memory: true
