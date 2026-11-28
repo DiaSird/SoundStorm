@@ -1,3 +1,4 @@
 [submodule "tts/moshi"]
 	path = tts/moshi
 	url = https://github.com/kyutai-labs/moshi
+	ignore = dirty
