@@ -1,0 +1,28 @@
+# Separate environment for Kyutai TTS (text -> speech -> Mimi codebook 0).
+# `moshi` pins torch<2.10 and huggingface-hub<1.0, which conflict with the main
+# SoundStorm environment, so it lives in its own venv (tts/.venv).
+#
+# Setup (from the repository root):
+#     git submodule update --init tts/moshi
+#     cd tts && uv sync
+[project]
+name = "soundstorm-tts"
+version = "0.1.0"
+requires-python = ">=3.10,<3.15"
+dependencies = [
+    "moshi",      # tts/moshi submodule (kyutai-labs/moshi), its own pins apply
+    "torch",      # CUDA build, see the index below
+    "soundfile",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+moshi = { path = "moshi/moshi", editable = true }
+torch = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

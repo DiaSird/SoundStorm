@@ -902,3 +902,36 @@ input[type=range] {
 .completion { display: flex; flex-direction: column; }
 .completion ul { flex: 1 1 auto; min-height: 0; }
 .completion-doc { flex: none; }
+
+/* Paper demo tasks (Google sample audio) */
+.google-row { margin: 8px 0; }
+.google-row .field.small { width: auto; flex: none; }
+.tts-block { margin-top: 8px; }
+.tts-text {
+  display: block;
+  margin-bottom: 6px;
+  resize: vertical;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.tts-block .grow { flex: 1; }
+#google-players .player:first-child { margin-top: 8px; }
+.group-title {
+  margin: 16px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* Datasets view */
+.ds-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 10px; }
+.ds-table th { text-align: left; font-size: 11px; font-weight: 600; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.ds-table td { padding: 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.ds-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ds-table td small { display: block; color: var(--muted); font-size: 11px; }
+.ds-table .ds-status { min-width: 180px; font-size: 12px; }
+.ds-table .meter { margin-top: 4px; height: 6px; }
+.ds-meter { margin-bottom: 6px; }
+#ds-free { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.error-text { color: #ff3b30; }
+.meter i.done { background: #34c759; } .meter i.active { background: var(--accent); }

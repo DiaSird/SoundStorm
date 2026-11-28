@@ -6,3 +6,5 @@ checkpoints/
 outputs/
 .token-optimizer/
 docs/claude/
+tts/.venv/
+tts/uv.lock

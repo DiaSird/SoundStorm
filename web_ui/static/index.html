@@ -22,6 +22,7 @@
         <div class="segmented" id="view-switch">
           <button data-view="generate" class="active" data-i18n="tab.generate"></button>
           <button data-view="train" data-i18n="tab.train"></button>
+          <button data-view="datasets" data-i18n="tab.datasets"></button>
         </div>
         <div class="segmented small" id="lang-switch"></div>
         <span class="badge" id="device-badge">—</span>
@@ -129,23 +130,123 @@
         </section>
       </main>
 
-      <!-- Generate view -->
-      <main class="content" data-view="generate">
+      <!-- Datasets view: resumable, verified dataset downloads (utils/downloader) -->
+      <main class="content" data-view="datasets" hidden>
         <section class="card">
           <div class="card-head">
-            <h2><span data-i18n="input.title"></span><small data-i18n="input.sub"></small></h2>
-            <div class="actions">
+            <h2><span data-i18n="ds.title"></span><small id="ds-license"></small></h2>
+            <select id="ds-select" class="field small"></select>
+          </div>
+          <p class="hint" id="ds-desc"></p>
+          <div class="dir-grid">
+            <span data-i18n="ds.dest"></span>
+            <input class="field" id="ds-dest" spellcheck="false" data-i18n-placeholder="ds.destHint">
+            <button class="btn" id="ds-browse" data-i18n="train.browse"></button>
+            <span id="ds-free"></span>
+            <span data-i18n="ds.mirror"></span>
+            <select id="ds-mirror" class="field"></select>
+            <span></span><span></span>
+          </div>
+          <table class="ds-table">
+            <thead>
+              <tr>
+                <th><input type="checkbox" id="ds-all" data-i18n-title="ds.all"></th>
+                <th data-i18n="ds.file"></th>
+                <th class="num" data-i18n="ds.size"></th>
+                <th data-i18n="ds.status"></th>
+              </tr>
+            </thead>
+            <tbody id="ds-files"></tbody>
+          </table>
+          <div class="grid">
+            <label class="switch-row"><span data-i18n="ds.extract"></span>
+              <input type="checkbox" id="ds-extract" checked><i class="switch"></i></label>
+            <label class="switch-row"><span data-i18n="ds.keep"></span>
+              <input type="checkbox" id="ds-keep" checked><i class="switch"></i></label>
+          </div>
+          <p class="hint" id="ds-summary"></p>
+          <div class="row end">
+            <button class="btn" id="ds-cancel" data-i18n="ds.cancel" disabled></button>
+            <button class="btn primary" id="ds-start" data-i18n="ds.start"></button>
+          </div>
+        </section>
+
+        <section class="card" id="ds-progress" hidden>
+          <div class="card-head">
+            <h2><span data-i18n="ds.progress"></span><span class="badge" id="ds-state"></span></h2>
+          </div>
+          <div class="gpu-meter-head"><span id="ds-overall-label"></span><span id="ds-overall-value"></span></div>
+          <div class="meter ds-meter"><i id="ds-overall-bar"></i></div>
+          <p class="hint" id="ds-speed"></p>
+          <p class="hint error-text" id="ds-error" hidden></p>
+        </section>
+      </main>
+
+      <!-- Generate view -->
+      <main class="content" data-view="generate">
+        <!-- Task: free input or one of the paper's demo tasks -->
+        <section class="card">
+          <div class="card-head">
+            <h2 data-i18n="task.title"></h2>
+            <div class="segmented" id="task-switch">
+              <button data-task="free" class="active" data-i18n="task.free"></button>
+              <button data-task="dialogue" data-i18n="task.dialogue"></button>
+              <button data-task="librispeech" data-i18n="task.librispeech"></button>
+            </div>
+          </div>
+          <p class="hint" id="task-hint"></p>
+          <div id="google-pane" hidden>
+            <label class="switch-row"><span data-i18n="google.use"></span>
+              <input type="checkbox" id="google-use" checked><i class="switch"></i></label>
+            <div class="row google-row" id="google-select-row">
+              <select id="google-sample" class="field"></select>
+            </div>
+            <div id="google-players"></div>
+          </div>
+          <div class="grid" data-task-only="librispeech" hidden>
+            <label class="slider-row"><span data-i18n="task.numUnprompted"></span>
+              <input type="range" id="num-unprompted" min="0" max="5" value="3"><output></output></label>
+            <label class="slider-row"><span data-i18n="task.promptLen"></span>
+              <input type="range" id="ls-prompt-seconds" min="0.5" max="10" step="0.5" value="3"><output></output></label>
+          </div>
+        </section>
+
+        <section class="card" id="content-card">
+          <div class="card-head">
+            <h2><span id="input-title" data-i18n="input.title"></span><small id="input-sub" data-i18n="input.sub"></small></h2>
+            <div class="segmented" id="content-mode">
+              <button data-cmode="audio" class="active" data-i18n="content.audio"></button>
+              <button data-cmode="tts" data-i18n="content.tts"></button>
+            </div>
+          </div>
+          <!-- Own audio: record or drop a file -->
+          <div data-cpane="audio">
+            <div class="actions inline">
               <button class="btn" data-record="content" data-i18n="common.record"></button>
               <label class="btn"><span data-i18n="common.file"></span><input type="file" accept="audio/*"
                   data-file="content" hidden></label>
             </div>
+            <div class="drop" data-drop="content">
+              <p data-i18n="input.drop"></p>
+            </div>
           </div>
-          <div class="drop" data-drop="content">
-            <p data-i18n="input.drop"></p>
+          <!-- TTS: text -> Kyutai TTS -> preview -> "use as content" (its Mimi codebook 0 = semantic tokens) -->
+          <div class="tts-block" data-cpane="tts" hidden>
+            <textarea id="tts-text" class="field tts-text" rows="6" spellcheck="false"
+              data-i18n-placeholder="tts.placeholder"></textarea>
+            <div class="row">
+              <span class="hint grow" data-i18n="tts.hint"></span>
+              <button class="btn" id="tts-btn" data-i18n="tts.button"></button>
+            </div>
+            <div id="tts-preview"></div>
+            <div class="row end" id="tts-adopt-row" hidden>
+              <span class="hint grow" id="tts-info"></span>
+              <button class="btn primary" id="tts-adopt" data-i18n="tts.adopt"></button>
+            </div>
           </div>
         </section>
 
-        <section class="card">
+        <section class="card" id="prompt-card">
           <div class="card-head">
             <h2><span data-i18n="prompt.title"></span><small data-i18n="prompt.sub"></small></h2>
             <div class="segmented" id="prompt-mode">
@@ -209,6 +310,10 @@
             <h2><span data-i18n="result.title"></span><small id="result-title"></small></h2>
           </div>
           <div id="players"></div>
+          <div id="google-result" hidden>
+            <h3 class="group-title" data-i18n="google.resultTitle"></h3>
+            <div id="google-result-players"></div>
+          </div>
           <dl class="stats" id="stats"></dl>
         </section>
       </main>
@@ -246,6 +351,7 @@
   <script src="/static/app.js"></script>
   <script src="/static/yaml_editor.js"></script>
   <script src="/static/train.js"></script>
+  <script src="/static/datasets.js"></script>
 </body>
 
 </html>

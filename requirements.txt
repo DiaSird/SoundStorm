@@ -9,6 +9,8 @@ soundfile>=0.12
 numpy>=1.26
 # Mimi neural audio codec (kyutai/mimi). Imported only in utils/codec.py.
 transformers>=4.45
+# Hugging Face dataset mirror (parquet shards) in utils/downloader/hf.py.
+pyarrow>=15
 
 # Development only.
 pytest>=8

@@ -80,7 +80,6 @@ class MultiHeadSelfAttention(nn.Module):
         # Softmax in float32 for numerical stability, then back to v's dtype.
         weights = torch.softmax(scores.float(), dim=-1).to(v.dtype)
         weights = self.attn_dropout(weights)
-
         out = torch.matmul(weights, v)  # (B, H, T, head_dim)
 
         return self.out_proj(self.merge_heads(out))

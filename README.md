@@ -38,6 +38,9 @@ uv pip install --python .venv/Scripts/python.exe -r requirements.txt
 The Mimi checkpoint (`kyutai/mimi`, CC-BY-4.0) is downloaded from Hugging Face on first use.
 torchaudio is not used anywhere.
 
+The optional text-to-speech stage lives in a git submodule with its own environment. See
+[Text-to-speech (Kyutai TTS)](#text-to-speech-kyutai-tts).
+
 ## Training
 
 Put audio files (`.wav` / `.flac` / `.ogg`, any sample rate, mono or stereo) under
@@ -96,6 +99,17 @@ soundfile / Mimi inference code. The page is plain HTML, CSS and JavaScript.
   none, another recording, or the start of the input. Then tune the steps, temperature, greedy
   last step and seed. Each result plays side by side with the Mimi resynthesis (the quality
   ceiling) and the input. Results are saved to `outputs/web_ui/<id>/`.
+- **Tasks (Generate tab):** besides free input, the tab runs the two inference demos of the
+  [paper's sample page](https://google-research.github.io/seanet/soundstorm/examples/).
+  With **Use Google's sample audio**, the page's inputs are downloaded on first use (cached in
+  `outputs/google_samples/`), and Google's outputs for the same example play next to ours for
+  comparison only. They are never fed to the model.
+  - **Dialogue Synthesis:** Google's voice prompt is the input. What is said comes from the
+    content audio. Make it from the dialogue text with Kyutai TTS (see below), or record or drop
+    your own audio.
+  - **Unprompted / Prompted:** from Google's LibriSpeech original, N unprompted samples (one seed
+    each, the model picks the voice) and one prompted sample that keeps the first seconds of the
+    original as the voice prompt.
 - **Train tab:** open a config from `configs/`, edit the YAML in place, validate it with the real
   LightningCLI (`--print_config`), save it (or save it under a new name), and start or stop
   `train.py fit`. The console output and loss/accuracy curves (from `metrics.csv`) update live.
@@ -106,6 +120,57 @@ soundfile / Mimi inference code. The page is plain HTML, CSS and JavaScript.
 - **Language:** English by default. Switch to 日本語 in the toolbar. Strings live in
   `web_ui/static/translations/<lang>.json`. To add a language, add a JSON file and list it in
   `LANGUAGES` in `i18n.js`.
+
+## Text-to-speech (Kyutai TTS)
+
+SoundStorm needs semantic tokens (Mimi codebook 0) for the content. The paper gets them from
+text with SPEAR-TTS, which is not public. Here, text is spoken by
+[Kyutai TTS](https://huggingface.co/kyutai/tts-1.6b-en_fr) (1.6B, English and French) and the
+resulting audio is encoded with Mimi. Only its codebook 0 is used: SoundStorm replaces the TTS
+voice with the voice prompt.
+
+### Setup (once)
+
+`moshi` pins `torch<2.10` and `huggingface-hub<1.0`, which conflict with the main environment,
+so it gets its own venv `tts/.venv`. The `moshi` source is the `tts/moshi` git submodule
+(kyutai-labs/moshi). Its dependencies are installed from its own pins and are not tracked in this
+repository (`tts/.venv/` and `tts/uv.lock` are ignored).
+
+```bash
+git submodule update --init tts/moshi   # or clone with --recurse-submodules
+cd tts && uv sync                       # Python 3.12 + torch CUDA (cu128) + moshi
+```
+
+The model is downloaded from Hugging Face on the first run. In bfloat16 it peaks at about 4 GB
+of GPU memory, so it fits a 6 GB GPU. On Windows `torch.compile` is disabled
+(`NO_TORCH_COMPILE=1`) because Triton is not available there.
+
+### In the web UI
+
+1. Start the UI and load a SoundStorm checkpoint in the sidebar.
+2. In the Generate tab, choose the **Dialogue Synthesis** task.
+3. Turn on **Use Google's sample audio** and pick an example. The voice prompt is filled with
+   Google's `_prompt.mp3`, and the text box with the dialogue, one turn per line (editable).
+4. Press **Text → content audio**. Kyutai TTS speaks the text and the result becomes the content
+   audio. Speakers alternate at every line (two Expresso voices).
+5. Press **Generate**. The result plays next to Google's two synthesized dialogues.
+
+The TTS runs as a subprocess, so its GPU memory is released when it finishes. It cannot run
+while training uses the GPU.
+
+### From the command line
+
+```bash
+tts/.venv/Scripts/python tts/kyutai_tts.py \
+    --text "Where did you go last summer? | I went to Greece, it was amazing." --out out.wav
+```
+
+- `|` separates the turns. Use `--text-file script.txt` to read the script from a file.
+- `--voices VOICE_A,VOICE_B` changes the voices (names from
+  [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices)).
+- Also `--seed`, `--temp` (default 0.6) and `--cfg-coef` (default 2.0).
+
+Use the WAV as the input audio of `generate.py` or of the free-input task.
 
 ## Paper vs. proposed options
 
@@ -132,6 +197,7 @@ models/                  rotary.py, attention.py, conformer.py, embedding.py,
                          lightning_module.py
 dataloaders/             dataset.py, collate.py, datamodule.py
 utils/                   audio.py (soundfile I/O), resample.py (sinc resampler), codec.py (Mimi)
+tts/                     kyutai_tts.py (text -> speech), pyproject.toml (own venv), moshi/ (submodule)
 tests/                   pytest unit tests
 ```
 
