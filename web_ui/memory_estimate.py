@@ -1,14 +1,21 @@
 """Rough GPU memory estimate for a training config (shown as a bar in the UI).
 
-The peak of one training step is the larger of two phases:
+The peak is the largest of these phases:
 
-1. Tokenization: frozen Mimi encodes `codec_batch_size` waveforms at a time.
-2. Model step: forward + backward of SoundStorm on the longest possible batch.
+1. Mimi encoding. With data.use_cache the token cache is built once before
+   training (utils.pretokenize, 60 s of audio per call) and Mimi is unloaded
+   afterwards. Without it, Mimi stays loaded and encodes `codec_batch_size`
+   waveforms at a time in every step.
+2. Model step: forward + backward of SoundStorm on the largest possible batch:
+   data.batch_seconds of audio (length-bucketed batches), or batch_size crops
+   of max_duration.
 
-Both phases also hold the static memory: Mimi weights, SoundStorm weights and
-the two AdamW moment buffers (fp32). The constants below were measured on an
-RTX 3060 (torch 2.15, bf16-mixed) with torch.cuda.max_memory_allocated and
-match measured peaks within ~5% for dims 256-1024 and depths 4-12.
+Training also holds SoundStorm's weights and the two AdamW moment buffers
+(fp32). Attention uses fused SDPA kernels: memory grows with the frames per
+batch, not with their square, so 20 x 30 s and 60 x 10 s need the same.
+The constants were measured on an RTX 3060 6 GB (torch 2.15, bf16-mixed) with
+torch.cuda.max_memory_allocated and match measured peaks within ~5% for dims
+256-1024 and depths 4-12.
 """
 
 from __future__ import annotations
@@ -26,12 +33,15 @@ FRAME_RATE = 12.5  # Mimi frames per second
 
 CODEC_WEIGHTS_GB = 0.36
 CODEC_GB_PER_WAV_SECOND = 0.023  # Mimi encode activations
+PRETOKENIZE_SECONDS = 60.0  # utils.pretokenize --batch-seconds default
 TOKEN_LAYER_GB = 4.77e-5  # per frame per layer at dim 512 / ff_dim 2048 (bf16)
-ATTENTION_GB = 6.94e-9  # per (frame^2 x head x layer); scores are materialized
 ACTIVATION_OFFSET_GB = -0.122
 FP32_ACTIVATION_FACTOR = 1.45  # "32-true" activations vs bf16-mixed
 CUDA_CONTEXT_GB = 0.3  # driver context, not seen by the PyTorch allocator
-ALLOCATOR_OVERHEAD = 1.06  # reserved vs allocated (fragmentation)
+ALLOCATOR_OVERHEAD = 1.06  # reserved vs allocated (fragmentation), fixed batch shapes
+# Length-bucketed batches change shape every step, which fragments the cache:
+# a real run peaked at 4.99 GB reserved where one fixed 600 s batch took 4.0 GB.
+BUCKETED_OVERHEAD = 1.25
 
 
 def _defaults(cls) -> dict:
@@ -74,6 +84,17 @@ def _precision_kind(precision) -> str:
     return "16"  # 16-mixed, bf16-mixed, 16-true, bf16-true, ...
 
 
+def _uses_tokens(data: dict) -> bool:
+    """True if training reads Mimi codes (cache or token folders), not audio."""
+    if data.get("use_cache"):
+        return True
+    from dataloaders.tokens import is_token_dir
+
+    dirs = data.get("train_dir")
+    dirs = [dirs] if isinstance(dirs, str) else list(dirs or [])
+    return bool(dirs) and all(is_token_dir(d) for d in dirs if isinstance(d, str))
+
+
 def estimate(text: str) -> dict:
     """Parse a config YAML and estimate the peak GPU memory of one GPU in GB."""
     from dataloaders.datamodule import SoundStormDataModule
@@ -112,11 +133,19 @@ def estimate(text: str) -> dict:
     try:
         params = count_parameters(model)
         batch = int(data["batch_size"])
-        frames = math.ceil(float(data["max_duration"]) * FRAME_RATE)
-        depth, heads = int(model["depth"]), int(model["num_heads"])
+        max_duration = float(data["max_duration"])
+        frames_per_crop = math.ceil(max_duration * FRAME_RATE)
+        batch_seconds = data.get("batch_seconds")
+        if batch_seconds:  # examples x longest crop <= batch_seconds
+            frames = math.ceil(float(batch_seconds) * FRAME_RATE)
+            if batch > 0:
+                frames = min(frames, batch * frames_per_crop)
+        else:
+            frames = batch * frames_per_crop
+        depth = int(model["depth"])
         width = (int(model["dim"]) + int(model["ff_dim"]) / 4) / 1024
         codec_batch = max(1, min(int(model["codec_batch_size"]), batch))
-        max_duration = float(data["max_duration"])
+        tokens = _uses_tokens(data)
     except (TypeError, ValueError, KeyError) as exc:
         raise ApiError("estimate_failed", str(exc)) from exc
 
@@ -132,15 +161,19 @@ def estimate(text: str) -> dict:
     optimizer = 2 * params * param_bytes / GB  # AdamW exp_avg + exp_avg_sq
     grads = params * param_bytes / GB
     activations = act_factor * max(
-        0.0,
-        batch * frames * depth * width * TOKEN_LAYER_GB
-        + batch * frames**2 * heads * depth * ATTENTION_GB
-        + ACTIVATION_OFFSET_GB,
+        0.0, frames * depth * width * TOKEN_LAYER_GB + ACTIVATION_OFFSET_GB
     )
-    codec_act = codec_batch * max_duration * CODEC_GB_PER_WAV_SECOND
-    static = CODEC_WEIGHTS_GB + weights + optimizer
-    peak = static + max(codec_act, grads + activations)
-    total = peak * ALLOCATOR_OVERHEAD + CUDA_CONTEXT_GB
+    overhead = BUCKETED_OVERHEAD if batch_seconds else ALLOCATOR_OVERHEAD
+    static = weights + optimizer
+    step = (static + grads + activations) * overhead
+    if tokens:  # cache build: Mimi alone, before training
+        codec_act = PRETOKENIZE_SECONDS * CODEC_GB_PER_WAV_SECOND
+        peak = max((CODEC_WEIGHTS_GB + codec_act) * ALLOCATOR_OVERHEAD, step)
+    else:  # Mimi stays loaded and encodes in every step
+        codec_act = codec_batch * max_duration * CODEC_GB_PER_WAV_SECOND
+        static += CODEC_WEIGHTS_GB
+        peak = max(static + codec_act, static + grads + activations) * overhead
+    total = peak + CUDA_CONTEXT_GB
 
     return {
         "uses_gpu": uses_gpu,

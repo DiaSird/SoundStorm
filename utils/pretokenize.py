@@ -272,6 +272,8 @@ def pretokenize(
     del mimi
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+        # Training in the same process (data.use_cache) logs its own peak.
+        torch.cuda.reset_peak_memory_stats()
     print(f"[tokens] {out}: done", flush=True)
 
 

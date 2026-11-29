@@ -157,7 +157,7 @@
   "train.pickVal": "検証音声のフォルダを選択",
   "gpu.usage": "{u} GB / {t} GB ({p}%)",
   "gpu.detail": "推定 · 重み+optimizer {a} GB · Mimi 符号化 {b} GB · 学習ステップ {c} GB · パラメータ {p}",
-  "gpu.over": "GPU メモリ超過: batch_size / max_duration / codec_batch_size / モデルサイズを下げてください",
+  "gpu.over": "GPU メモリ超過: data.batch_seconds（または batch_size / max_duration）/ codec_batch_size / モデルサイズを下げてください",
   "gpu.tooltip": "エディタの設定で 1 学習ステップに必要な GPU メモリのピーク推定値(誤差 ±10% 程度)",
   "gpu.cpu": "CPU で訓練(GPU メモリ推定なし)",
   "gpu.none": "CUDA GPU が見つかりません",

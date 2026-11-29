@@ -157,7 +157,7 @@
   "train.pickVal": "Select the validation audio folder",
   "gpu.usage": "{u} GB / {t} GB ({p}%)",
   "gpu.detail": "estimate · weights+optimizer {a} GB · Mimi encode {b} GB · model step {c} GB · {p} params",
-  "gpu.over": "Exceeds GPU memory: lower batch_size, max_duration, codec_batch_size or the model size",
+  "gpu.over": "Exceeds GPU memory: lower data.batch_seconds (or batch_size / max_duration), codec_batch_size or the model size",
   "gpu.tooltip": "Estimated peak GPU memory of one training step for the config in the editor (about ±10%)",
   "gpu.cpu": "Training on CPU (no GPU memory estimate)",
   "gpu.none": "No CUDA GPU found",
