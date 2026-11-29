@@ -22,19 +22,33 @@ Corruption safety:
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
+import queue
 import tarfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 CHUNK = 1 << 20  # 1 MiB per read
 USER_AGENT = "SoundStorm-downloader"
 TIMEOUT_S = 60
 MAX_RETRIES = 8  # network errors in a row before giving up
+# Parallel download: the file is fetched as consecutive ranges of RANGE_SIZE
+# on CONNECTIONS connections and appended to `.part` strictly in order, so
+# `.part` always holds a contiguous prefix (resume and the running hash work
+# as for one connection, and NTFS never has to zero-fill a gap).
+# Each worker keeps one keep-alive connection to the final (post-redirect)
+# URL: a fresh request costs 0.3-0.8 s on the Hugging Face CDN, which with
+# 16 MB ranges ate half the throughput.
+CONNECTIONS = 4  # one connection to Hugging Face: ~26 MB/s, four: ~68 MB/s
+RANGE_SIZE = 32 << 20
+AHEAD = 2  # extra ranges in flight beyond one per connection
 
 # on_progress(phase, done_bytes, total_bytes). Phases: "checking" (hashing
 # an existing file), "downloading", "extracting".
@@ -92,6 +106,194 @@ def _open(url: str, offset: int):
     )
 
 
+class _NoRangeSupport(Exception):
+    """The server answered a Range request with the whole file."""
+
+
+def _resolve(url: str) -> str:
+    """Follow redirects once (Hugging Face sends files to a signed CDN URL)."""
+    request = urllib.request.Request(
+        url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
+        if response.status != 206:
+            raise _NoRangeSupport()
+        return response.geturl()
+
+
+class _RangeClient:
+    """One keep-alive HTTP(S) connection per worker thread."""
+
+    def __init__(self) -> None:
+        self.local = threading.local()
+
+    def get(self, url: str, start: int, end: int):
+        """Open GET url with Range [start, end); follows up to 5 redirects."""
+        for _ in range(5):
+            parts = urlsplit(url)
+            key = (parts.scheme, parts.netloc)
+            conn = getattr(self.local, "conn", None)
+            if conn is None or getattr(self.local, "key", None) != key:
+                if conn is not None:
+                    conn.close()
+                cls = (
+                    http.client.HTTPSConnection
+                    if parts.scheme == "https"
+                    else http.client.HTTPConnection
+                )
+                conn = cls(parts.netloc, timeout=TIMEOUT_S)
+                self.local.conn, self.local.key = conn, key
+            path = parts.path + (f"?{parts.query}" if parts.query else "")
+            try:
+                conn.request(
+                    "GET",
+                    path,
+                    headers={
+                        "User-Agent": USER_AGENT,
+                        "Range": f"bytes={start}-{end - 1}",
+                    },
+                )
+                response = conn.getresponse()
+            except (OSError, http.client.HTTPException):
+                self.close()  # stale keep-alive connection: let the caller retry
+                raise
+            if response.status in (301, 302, 303, 307, 308):
+                response.read()
+                url = urljoin(url, response.getheader("Location", ""))
+                continue
+            return response
+        raise DownloadError(f"too many redirects for {url}")
+
+    def close(self) -> None:
+        conn = getattr(self.local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self.local.conn = None
+
+
+def _fetch_range(
+    client: _RangeClient,
+    original: str,
+    url: str,
+    start: int,
+    end: int,
+    stop: threading.Event,
+    inflight: list[int],
+) -> bytes:
+    """Bytes [start, end) of `url`, retrying dropped connections."""
+    buf = bytearray()
+    retries = 0
+    while start + len(buf) < end:
+        if stop.is_set():
+            raise Cancelled()
+        offset = start + len(buf)
+        try:
+            response = client.get(url, offset, end)
+            if response.status == 200:
+                response.close()
+                raise _NoRangeSupport()
+            if response.status in (401, 403) and url != original:
+                # The signed CDN URL expired: resolve the original again.
+                response.read()
+                retries += 1
+                if retries > MAX_RETRIES:
+                    raise DownloadError(f"HTTP {response.status} for {original}")
+                url = _resolve(original)
+                continue
+            if response.status != 206:
+                body = response.read(200)
+                raise DownloadError(f"HTTP {response.status} for {url}: {body[:80]!r}")
+            got = (response.getheader("Content-Range") or "").split(" ")[-1]
+            if got.split("-")[0] != str(offset):
+                raise DownloadError(f"unexpected Content-Range {got!r} for {url}")
+            while chunk := response.read(CHUNK):
+                if stop.is_set():
+                    client.close()
+                    raise Cancelled()
+                buf += chunk
+                inflight[0] += len(chunk)  # display only, races are harmless
+                retries = 0
+        except (OSError, http.client.HTTPException) as exc:  # dropped: retry
+            client.close()
+            retries += 1
+            if retries > MAX_RETRIES:
+                raise DownloadError(f"{url}: {exc}") from exc
+            time.sleep(min(30, 2**retries))
+    if len(buf) != end - start:
+        raise DownloadError(f"{url}: range {start}-{end} returned {len(buf)} bytes")
+    return bytes(buf)
+
+
+def _download_parallel(
+    url: str,
+    part: Path,
+    offset: int,
+    size: int,
+    hasher,
+    on_progress: ProgressFn,
+    cancel: threading.Event | None,
+    connections: int,
+) -> int:
+    """Append [offset, size) to `part` using parallel range requests.
+
+    Returns the new offset. Ranges finish out of order; at most
+    connections + 2 of them are held in memory while waiting for the next
+    one in sequence.
+    """
+    stop = threading.Event()
+    inflight = [0]
+    original = url
+    try:
+        url = _resolve(url)
+    except (OSError, urllib.error.URLError):
+        pass  # the workers retry with the original URL
+    client = _RangeClient()
+    ranges = iter(range(offset, size, RANGE_SIZE))
+    pending: dict[int, Future] = {}
+    synced = offset
+    pool = ThreadPoolExecutor(connections, thread_name_prefix="download")
+
+    def submit() -> None:
+        start = next(ranges, None)
+        if start is not None:
+            end = min(start + RANGE_SIZE, size)
+            pending[start] = pool.submit(
+                _fetch_range, client, original, url, start, end, stop, inflight
+            )
+
+    try:
+        for _ in range(connections + AHEAD):
+            submit()
+        with part.open("ab") as f:
+            while offset < size:
+                future = pending[offset]
+                while not future.done():
+                    if cancel is not None and cancel.is_set():
+                        raise Cancelled()
+                    wait([future], timeout=0.25, return_when=FIRST_COMPLETED)
+                    on_progress("downloading", min(offset + inflight[0], size), size)
+                data = future.result()  # re-raises a worker's error
+                del pending[offset]
+                f.write(data)
+                hasher.update(data)
+                offset += len(data)
+                inflight[0] -= len(data)
+                submit()
+                on_progress(
+                    "downloading", min(offset + max(inflight[0], 0), size), size
+                )
+                if offset - synced >= 256 << 20:  # keep the resumable prefix durable
+                    f.flush()
+                    os.fsync(f.fileno())
+                    synced = offset
+            f.flush()
+            os.fsync(f.fileno())
+    finally:
+        stop.set()
+        pool.shutdown(wait=True, cancel_futures=True)
+    return offset
+
+
 def download_file(
     url: str,
     path: Path,
@@ -100,11 +302,13 @@ def download_file(
     on_progress: ProgressFn,
     cancel: threading.Event | None = None,
     algo: str = "md5",
+    connections: int = CONNECTIONS,
 ) -> bool:
     """Download `url` to `path`, resuming `<path>.part`. Returns False if it was
     already complete and verified (nothing downloaded).
 
-    `md5` is the expected hex digest of hash `algo` ("md5" or e.g. "sha256")."""
+    `md5` is the expected hex digest of hash `algo` ("md5" or e.g. "sha256").
+    Files larger than two ranges use `connections` parallel connections."""
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
     ok_marker = path.with_name(path.name + ".ok")
@@ -136,6 +340,16 @@ def download_file(
         offset = 0
     if offset:
         _hash_file(part, hasher, on_progress, size, cancel)
+
+    if connections > 1 and size - offset > 2 * RANGE_SIZE:
+        try:
+            offset = _download_parallel(
+                url, part, offset, size, hasher, on_progress, cancel, connections
+            )
+        except _NoRangeSupport:
+            # Only whole downloads are possible: fall back to one connection,
+            # which restarts from zero if the server keeps ignoring ranges.
+            offset = part.stat().st_size
 
     retries = 0
     while offset < size:
@@ -220,30 +434,130 @@ class _CountingReader:
         return data
 
 
+# File writers. Creating a file costs ~0.4 ms on Windows (6261 files: parse
+# 0.35 s, writes 2.3-2.6 s with 1 or 8 threads), so more threads do not help;
+# one writer just overlaps the writes with reading the archive.
+EXTRACT_THREADS = 2
+
+
 def extract_archive(
     path: Path,
     dest: Path,
     on_progress: ProgressFn,
     cancel: threading.Event | None = None,
+    threads: int = EXTRACT_THREADS,
 ) -> None:
     """Unpack a .tar / .tar.gz into `dest`, then write the `.extracted` marker.
 
-    Interrupted extractions are simply redone (members are overwritten).
+    The archive is read once as a stream; regular files are handed to a pool
+    of writer threads (file creation releases the GIL, and on Windows each new
+    file costs far more than its bytes). Interrupted extractions are simply
+    redone (members are overwritten).
     """
     if not path.name.endswith((".tar", ".tar.gz", ".tgz")):
         raise DownloadError(f"unsupported archive type: {path.name}")
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
     total = path.stat().st_size
-    with path.open("rb") as raw:
-        reader = _CountingReader(
-            raw, lambda done: on_progress("extracting", done, total)
-        )
-        # "r|*" streams the archive once (no seeking), which suits large files.
-        with tarfile.open(fileobj=reader, mode="r|*") as tar:
-            for member in tar:
-                _check_cancel(cancel)
-                # filter="data" rejects absolute paths, ".." and special files.
-                tar.extract(member, dest, filter="data")
+    made_dirs: set[Path] = set()
+    jobs: queue.Queue = queue.Queue(maxsize=threads * 16)  # bounds memory
+    errors: list[BaseException] = []
+
+    def writer() -> None:
+        while (job := jobs.get()) is not None:
+            target, data = job
+            try:
+                with open(target, "wb") as f:
+                    f.write(data)
+            except BaseException as exc:  # noqa: BLE001 - reported below
+                errors.append(exc)
+
+    workers = [threading.Thread(target=writer, daemon=True) for _ in range(threads)]
+    for w in workers:
+        w.start()
+    try:
+        with path.open("rb") as raw:
+            reader = _CountingReader(
+                raw, lambda done: on_progress("extracting", done, total)
+            )
+            # "r|*" streams the archive once (no seeking), which suits large files.
+            with tarfile.open(fileobj=reader, mode="r|*") as tar:
+                for member in tar:
+                    _check_cancel(cancel)
+                    if errors:
+                        raise errors[0]
+                    # The "data" filter rejects absolute paths, ".." and
+                    # special files, exactly as tar.extract(filter="data").
+                    member = tarfile.data_filter(member, str(dest))
+                    if not member.isfile():
+                        tar.extract(member, dest, filter="data")
+                        continue
+                    target = dest / member.name
+                    parent = target.parent
+                    if parent not in made_dirs:
+                        parent.mkdir(parents=True, exist_ok=True)
+                        made_dirs.add(parent)
+                    data = tar.extractfile(member).read()
+                    jobs.put((target, data))
+    finally:
+        for _ in workers:
+            jobs.put(None)
+        for w in workers:
+            w.join()
+    if errors:
+        raise errors[0]
     path.with_name(path.name + ".extracted").write_text("ok")
+
+
+def pipeline(
+    count: int,
+    download: Callable[[int], None],
+    extract: Callable[[int], None],
+    cancel: threading.Event,
+) -> None:
+    """download(0..count-1) in order on a background thread while extract(i)
+    runs on the calling thread as soon as item i is downloaded.
+
+    Unpacking thousands of small files is often slower than the download, so
+    overlapping the two takes about max(download, extract) instead of the sum.
+    The first error (or Cancelled) of either side is raised here; on an error
+    `cancel` is set so that the download thread stops too.
+    """
+    ready: queue.Queue = queue.Queue()
+    stop = threading.Event()
+
+    def run() -> None:
+        try:
+            for i in range(count):
+                if stop.is_set():
+                    return
+                download(i)
+                ready.put((i, None))
+        except BaseException as exc:  # noqa: BLE001 - handed to the caller
+            ready.put((None, exc))
+
+    thread = threading.Thread(target=run, name="pipeline-download", daemon=True)
+    thread.start()
+    try:
+        for _ in range(count):
+            while True:
+                _check_cancel(cancel)
+                try:
+                    i, exc = ready.get(timeout=0.25)
+                    break
+                except queue.Empty:
+                    continue
+            if exc is not None:
+                raise exc
+            extract(i)
+    except BaseException:
+        # Stop a download in progress (download_file watches `cancel`).
+        if cancel is not None:
+            cancel.set()
+        raise
+    finally:
+        stop.set()
+        thread.join()
 
 
 def local_state(dest: Path, name: str, size: int) -> dict:

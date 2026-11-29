@@ -60,7 +60,15 @@ model:
   total_steps: null              # null = trainer.max_steps
   val_mask_seed: 1234
 data:
-  train_dir: data/train          # any folder tree of .wav/.flac/.ogg files
+  # One folder or a list of folders, each searched recursively for
+  # .wav/.flac/.ogg/.mp3 files, or token folders made by utils.pretokenize
+  # (all folders of one split must be of the same kind). Example:
+  #   train_dir: [F:/datasets/CommonVoice_ja/ja_train_0, F:/datasets/CommonVoice_ja/ja_other_0]
+  # or as a block list:
+  #   train_dir:
+  #     - F:/datasets/LibriTTS_R/train-clean-100
+  #     - F:/datasets/LibriTTS_R/train-clean-360
+  train_dir: data/train
   val_dir: data/val              # null disables validation
   sample_rate: 24000             # Mimi input rate
   min_duration: 1.0              # random crop length ~ U[min_duration, max_duration]
@@ -69,3 +77,7 @@ data:
   batch_size: 8
   num_workers: 4
   pin_memory: true
+  # true: encode each audio folder with Mimi once (first run) and train from
+  # the cached tokens; false: encode on the fly in every step.
+  use_cache: true
+  cache_dir: null # null = <audio folder>/.soundstorm_tokens

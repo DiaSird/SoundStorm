@@ -16,6 +16,7 @@ from utils.downloader.fetch import (
     archive_dir,
     download_file,
     extract_archive,
+    pipeline,
     local_state,
 )
 
@@ -47,7 +48,7 @@ def describe(dest: Path | None = None, mirror: str | None = None) -> list[dict]:
                 "size": f.size,
                 "description": f.description,
                 "default": f.default,
-                "md5": bool(f.md5),
+                "md5": bool(f.checksum()[0]),
                 "available": True,
             }
             subset = None
@@ -217,6 +218,9 @@ class DownloadManager:
             []
         )  # (time, total downloaded) for the speed estimate
         total_bytes = sum(sizes)
+        archives: list = (
+            []
+        )  # (index, entry, on_progress, bytes on disk) of plain archives
         try:
             for i, (entry, subset, size) in enumerate(zip(entries, subsets, sizes)):
                 if subset is None:
@@ -254,10 +258,10 @@ class DownloadManager:
                                     else None
                                 )
 
-                self._update(
-                    i, state="running", phase="downloading", done=state["bytes"]
-                )
                 if subset is not None:
+                    self._update(
+                        i, state="running", phase="downloading", done=state["bytes"]
+                    )
                     paths = hf.download_subset(
                         hf.repo_of(base_url),
                         subset,
@@ -278,24 +282,47 @@ class DownloadManager:
                         )
                     self._update(i, state="done", phase="", done=size, total=size)
                     continue
+                archives.append((i, entry, on_progress, state["bytes"]))
+
+            # Archives: the next one downloads while the previous one unpacks.
+            def fetch(k: int) -> None:
+                i, entry, on_progress, have = archives[k]
+                self._update(i, state="running", phase="downloading", done=have)
+                digest, algo = entry.checksum()
                 download_file(
-                    base_url + entry.name,
+                    entry.url(base_url),
                     folder / entry.name,
                     entry.size,
-                    entry.md5,
+                    digest,
+                    on_progress,
+                    self.cancel_event,
+                    algo,
+                )
+                self._update(i, have=entry.size)
+                if not (extract and entry.extract):
+                    self._update(
+                        i, state="done", phase="", done=entry.size, total=entry.size
+                    )
+                else:
+                    self._update(i, state="queued", phase="extracting", done=0)
+
+            def unpack(k: int) -> None:
+                i, entry, on_progress, _ = archives[k]
+                if not (extract and entry.extract):
+                    return
+                extract_archive(
+                    folder / entry.name,
+                    dest / entry.extract_to,
                     on_progress,
                     self.cancel_event,
                 )
-                self._update(i, have=entry.size)
-                if extract and entry.extract:
-                    extract_archive(
-                        folder / entry.name, dest, on_progress, self.cancel_event
-                    )
-                    if not keep_archives:
-                        (folder / entry.name).unlink(missing_ok=True)
+                if not keep_archives:
+                    (folder / entry.name).unlink(missing_ok=True)
                 self._update(
                     i, state="done", phase="", done=entry.size, total=entry.size
                 )
+
+            pipeline(len(archives), fetch, unpack, self.cancel_event)
             final = "done"
         except Cancelled:
             final = "cancelled"

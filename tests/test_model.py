@@ -106,3 +106,24 @@ def test_generate_fills_all_tokens_and_keeps_prompt(conv_norm):
     assert out.shape == (2, 12, Q)
     assert (out != model.mask_id).all()
     assert torch.equal(out[:, :3], prompt)
+
+
+def test_attention_matches_explicit_softmax():
+    """SDPA gives the same result as softmax(QK^T / sqrt(d)) V with padded keys removed."""
+    import math
+
+    from models.attention import MultiHeadSelfAttention
+
+    torch.manual_seed(0)
+    attn = MultiHeadSelfAttention(dim=32, num_heads=4).eval()
+    x = torch.randn(2, 7, 32)
+    mask = torch.tensor([[True] * 7, [True] * 4 + [False] * 3])
+    out = attn(x, mask)
+
+    q, k, v = attn.qkv_proj(x).chunk(3, dim=-1)
+    q, k, v = (attn.split_heads(t) for t in (q, k, v))
+    q, k = attn.rotary(q), attn.rotary(k)
+    scores = q @ k.transpose(-2, -1) / math.sqrt(attn.head_dim)
+    scores = scores.masked_fill(~mask[:, None, None, :], float("-inf"))
+    ref = attn.out_proj(attn.merge_heads(scores.softmax(-1) @ v))
+    assert torch.allclose(out, ref, atol=1e-5)

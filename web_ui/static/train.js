@@ -148,49 +148,98 @@ function setupEditor() {
 }
 
 // ------------------------------------------------- data folders
-const DIR_FIELDS = { train_dir: "#train-dir", val_dir: "#val-dir" };
+// data.train_dir / data.val_dir may list several folders (one is written as a
+// plain value, more as a flow list [a, b]). Each folder is searched recursively.
+const DIR_LISTS = { train_dir: "#train-dirs", val_dir: "#val-dirs" };
 
-/** Show data.train_dir / data.val_dir of the YAML in the folder fields. */
-function syncDirFields() {
+const readDirs = (key) => YamlEditor.getList($("#config-editor").value, ["data", key]);
+
+/** Write the folder list into the YAML (one undo step in the editor). */
+function writeDirs(key, dirs) {
   const text = $("#config-editor").value;
-  for (const [key, sel] of Object.entries(DIR_FIELDS)) {
-    const input = $(sel);
-    if (document.activeElement !== input) input.value = YamlEditor.getValue(text, ["data", key]);
-  }
+  const next = YamlEditor.setList(text, ["data", key], dirs);
+  if (next !== text) yamlEditor.replaceAll(next);
+  renderDirList(key);
 }
 
-/** Write a folder into the YAML (one undo step in the editor). "" -> null. */
-function setDataDir(key, path) {
-  const text = $("#config-editor").value;
-  const next = YamlEditor.setValue(text, ["data", key], YamlEditor.quote(path.trim()));
-  if (next !== text) yamlEditor.replaceAll(next);
-  $(DIR_FIELDS[key]).value = path.trim();
+async function pickFolder(key, initial) {
+  const res = await api("/api/pick_folder", {
+    initial,
+    title: t(key === "train_dir" ? "train.pickTrain" : "train.pickVal"),
+  });
+  return res.path || "";
+}
+
+/** One row per folder plus an empty row for typing, then the add button. */
+function renderDirList(key) {
+  const box = $(DIR_LISTS[key]);
+  if (box.contains(document.activeElement)) return; // do not disturb typing
+  const dirs = readDirs(key);
+  const rows = dirs.map((dir, i) => `
+    <div class="dir-row" data-i="${i}">
+      <input class="field" spellcheck="false" value="${escapeHtml(dir)}">
+      <button class="btn" data-act="browse">${escapeHtml(t("train.browse"))}</button>
+      <button class="btn icon" data-act="remove" title="${escapeHtml(t("train.removeDir"))}">✕</button>
+    </div>`);
+  if (!dirs.length) {
+    rows.push(`
+    <div class="dir-row" data-i="new">
+      <input class="field" spellcheck="false" placeholder="${escapeHtml(t(key === "train_dir" ? "train.trainDirHint" : "train.valDirNone"))}">
+      <button class="btn" data-act="browse">${escapeHtml(t("train.browse"))}</button>
+      <span></span>
+    </div>`);
+  }
+  rows.push(`<div class="dir-actions">
+      <button class="btn" data-act="add">${escapeHtml(t("train.addDir"))}</button>
+      ${key === "val_dir" ? `<button class="btn" data-act="clear">${escapeHtml(t("train.noVal"))}</button>` : ""}
+    </div>`);
+  box.innerHTML = rows.join("");
+}
+
+function syncDirFields() {
+  for (const key of Object.keys(DIR_LISTS)) renderDirList(key);
 }
 
 function setupDirFields() {
-  for (const [key, sel] of Object.entries(DIR_FIELDS)) {
-    const input = $(sel);
-    input.addEventListener("change", () => setDataDir(key, input.value));
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
-  }
-  $$("[data-pick]").forEach((btn) => {
-    btn.onclick = async () => {
-      const key = btn.dataset.pick;
+  for (const [key, sel] of Object.entries(DIR_LISTS)) {
+    const box = $(sel);
+    const rowIndex = (el) => el.closest(".dir-row")?.dataset.i;
+    box.addEventListener("change", (e) => {
+      if (!e.target.matches("input")) return;
+      const dirs = readDirs(key);
+      const i = rowIndex(e.target);
+      if (i === "new") dirs.push(e.target.value);
+      else dirs[Number(i)] = e.target.value;
+      e.target.blur();
+      writeDirs(key, dirs);
+    });
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target.matches("input")) e.target.blur();
+    });
+    box.addEventListener("focusout", () => setTimeout(() => renderDirList(key), 0));
+    box.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-act]");
+      if (!btn) return;
+      const dirs = readDirs(key);
+      const i = rowIndex(btn);
+      const act = btn.dataset.act;
+      if (act === "remove") return writeDirs(key, dirs.filter((_, j) => j !== Number(i)));
+      if (act === "clear") return writeDirs(key, []);
       btn.disabled = true;
       try {
-        const res = await api("/api/pick_folder", {
-          initial: $(DIR_FIELDS[key]).value,
-          title: t(key === "train_dir" ? "train.pickTrain" : "train.pickVal"),
-        });
-        if (res.path) setDataDir(key, res.path);
+        const current = i !== undefined && i !== "new" ? dirs[Number(i)] : dirs.at(-1) || "";
+        const path = await pickFolder(key, current);
+        if (!path) return;
+        if (act === "browse" && i !== "new") dirs[Number(i)] = path;
+        else if (!dirs.includes(path)) dirs.push(path);
+        writeDirs(key, dirs);
       } catch (err) {
         toast(err.message, "error");
       } finally {
         btn.disabled = false;
       }
-    };
-  });
-  $("#val-dir-clear").onclick = () => setDataDir("val_dir", "");
+    });
+  }
 }
 
 // ------------------------------------------------ GPU memory estimate

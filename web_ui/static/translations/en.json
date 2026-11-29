@@ -151,6 +151,8 @@
   "train.valDirNone": "None: train without validation (optional)",
   "train.browse": "Browse…",
   "train.noVal": "None",
+  "train.addDir": "+ Add folder…",
+  "train.removeDir": "Remove this folder",
   "train.pickTrain": "Select the training audio folder",
   "train.pickVal": "Select the validation audio folder",
   "gpu.usage": "{u} GB / {t} GB ({p}%)",

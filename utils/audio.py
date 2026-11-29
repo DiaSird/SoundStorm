@@ -11,7 +11,8 @@ import torch
 from utils.resample import resample
 
 # File extensions that libsndfile (the backend of soundfile) can decode.
-AUDIO_EXTENSIONS = (".wav", ".flac", ".ogg")
+# MP3 needs libsndfile >= 1.1 (Common Voice ships MP3).
+AUDIO_EXTENSIONS = (".wav", ".flac", ".ogg", ".mp3")
 
 
 def get_audio_info(path: str | Path) -> tuple[int, int]:

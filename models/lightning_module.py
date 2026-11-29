@@ -92,6 +92,19 @@ class SoundStormModule(pl.LightningModule):
     def on_fit_start(self) -> None:
         """Check that the data pipeline and the codec agree on the sample rate."""
         datamodule = getattr(self.trainer, "datamodule", None)
+        dataset = getattr(datamodule, "train_dataset", None)
+        meta = getattr(dataset, "meta", None)
+        if meta is not None:  # pre-tokenized: the codec is not needed for training
+            if meta["codec"] != self.hparams.codec_name:
+                raise ValueError(
+                    f"tokens were made with {meta['codec']}, model.codec_name is {self.hparams.codec_name}"
+                )
+            if meta["num_codebooks"] < 1 + self.hparams.num_levels:
+                raise ValueError(
+                    f"tokens hold {meta['num_codebooks']} codebooks, "
+                    f"model.num_levels={self.hparams.num_levels} needs {1 + self.hparams.num_levels}"
+                )
+            return
         data_sr = getattr(datamodule, "sample_rate", None)
 
         if data_sr is not None and data_sr != self.codec.sample_rate:
@@ -129,6 +142,17 @@ class SoundStormModule(pl.LightningModule):
 
     def on_after_batch_transfer(self, batch: dict, dataloader_idx: int) -> dict:
         """Lightning hook: runs on the GPU right after the batch is moved there."""
+        if "codes" in batch:  # pre-tokenized (B, T, K)
+            codes, lengths = batch["codes"], batch["frame_lengths"]
+            padding_mask = (
+                torch.arange(codes.shape[1], device=codes.device)[None, :]
+                < lengths[:, None]
+            )
+            return {
+                "semantic": codes[..., 0],
+                "acoustic": codes[..., 1 : 1 + self.hparams.num_levels].contiguous(),
+                "padding_mask": padding_mask,
+            }
         return self.tokenize(batch["wav"], batch["lengths"])
 
     # ------------------------------------------------------------------- loss

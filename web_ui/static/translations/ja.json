@@ -151,6 +151,8 @@
   "train.valDirNone": "なし: 検証せずに訓練(任意)",
   "train.browse": "参照…",
   "train.noVal": "なし",
+  "train.addDir": "+ フォルダを追加…",
+  "train.removeDir": "このフォルダを外す",
   "train.pickTrain": "訓練音声のフォルダを選択",
   "train.pickVal": "検証音声のフォルダを選択",
   "gpu.usage": "{u} GB / {t} GB ({p}%)",

@@ -81,16 +81,12 @@
               <button class="btn" id="config-save-as" data-i18n="train.saveAs" title="Ctrl+Shift+S"></button>
             </div>
           </div>
-          <!-- Data folders: written into data.train_dir / data.val_dir of the YAML -->
+          <!-- Data folders (one or more each): written into data.train_dir / data.val_dir of the YAML -->
           <div class="dir-grid">
             <span data-i18n="train.trainDir"></span>
-            <input class="field" id="train-dir" spellcheck="false" data-i18n-placeholder="train.trainDirHint">
-            <button class="btn" data-pick="train_dir" data-i18n="train.browse"></button>
-            <span></span>
+            <div class="dir-list" id="train-dirs"></div>
             <span data-i18n="train.valDir"></span>
-            <input class="field" id="val-dir" spellcheck="false" data-i18n-placeholder="train.valDirNone">
-            <button class="btn" data-pick="val_dir" data-i18n="train.browse"></button>
-            <button class="btn" id="val-dir-clear" data-i18n="train.noVal"></button>
+            <div class="dir-list" id="val-dirs"></div>
           </div>
           <div class="code-editor">
             <pre class="code-highlight" aria-hidden="true"><code></code></pre>

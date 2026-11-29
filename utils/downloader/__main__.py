@@ -27,6 +27,7 @@ from utils.downloader.fetch import (
     archive_dir,
     download_file,
     extract_archive,
+    pipeline,
     local_state,
 )
 from utils.downloader import hf
@@ -137,6 +138,7 @@ def main() -> None:
         print("Unpacking needs about the same space again.")
 
     cancel = threading.Event()
+    archives = []
     try:
         for f, sub, st in zip(entries, subsets, states):
             if st["state"] == "extracted":
@@ -160,17 +162,33 @@ def main() -> None:
                     print()
                 print(f"{f.name}: done")
                 continue
-            path = archive_dir(dest) / f.name
+            archives.append(f)
+
+        # Archives: the next one downloads while the previous one unpacks.
+        def fetch(i: int) -> None:
+            f = archives[i]
+            digest, algo = f.checksum()
             download_file(
-                base_url + f.name, path, f.size, f.md5, progress_bar(f.name), cancel
+                f.url(base_url),
+                archive_dir(dest) / f.name,
+                f.size,
+                digest,
+                progress_bar(f.name),
+                cancel,
+                algo,
             )
-            print()
+            print(f"\n{f.name}: downloaded")
+
+        def unpack(i: int) -> None:
+            f = archives[i]
+            path = archive_dir(dest) / f.name
             if not args.no_extract and f.extract:
-                extract_archive(path, dest, progress_bar(f.name), cancel)
-                print()
+                extract_archive(path, dest / f.extract_to, lambda *a: None, cancel)
                 if args.delete_archives:
                     path.unlink(missing_ok=True)
-            print(f"{f.name}: done")
+            print(f"\n{f.name}: done")
+
+        pipeline(len(archives), fetch, unpack, cancel)
     except KeyboardInterrupt:
         cancel.set()
         print("\nInterrupted. Run the same command again to resume.")

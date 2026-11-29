@@ -267,6 +267,70 @@ const YamlEditor = (() => {
     return lines.join("\n");
   }
 
+  // ------------------------------------------------ list get / set
+  /** Rows of a block list ("- item") directly under the key on line `row`. */
+  function blockListRows(lines, row) {
+    const keyIndent = parseLine(lines[row]).indent;
+    const rows = [];
+    for (let i = row + 1; i < lines.length; i++) {
+      const info = parseLine(lines[i]);
+      if (info.blank || info.isComment) continue;
+      if (info.indent < keyIndent || (info.indent === keyIndent && !info.dashCols.length)) break;
+      if (!info.dashCols.length) break;
+      rows.push(i);
+    }
+    return rows;
+  }
+
+  /** Items of "[a, 'b, c', \"d\"]" (no nesting). */
+  function parseFlowList(v) {
+    const body = v.trim().replace(/^\[/, "").replace(/\]$/, "");
+    const items = [];
+    let cur = "", q = null;
+    for (let i = 0; i < body.length; i++) {
+      const c = body[i];
+      if (q) {
+        cur += c;
+        if (c === "\\" && q === '"') { cur += body[++i] ?? ""; continue; }
+        if (c === q) q = null;
+      } else if (c === '"' || c === "'") { q = c; cur += c; }
+      else if (c === ",") { items.push(cur.trim()); cur = ""; }
+      else cur += c;
+    }
+    if (cur.trim()) items.push(cur.trim());
+    return items.filter((x) => x !== "").map(unquote);
+  }
+
+  /** A key that may hold one string, a flow list [a, b] or a block list. */
+  function getList(text, segs) {
+    const lines = text.split(/\r?\n/);
+    const row = findKeyLine(lines, segs);
+    if (row < 0) return [];
+    const value = parseLine(lines[row]).value.trim();
+    if (value.startsWith("[")) return parseFlowList(value);
+    if (!/^(null|Null|NULL|~|)$/.test(value)) return [unquote(value)];
+    return blockListRows(lines, row).map((i) => {
+      const info = parseLine(lines[i]);
+      return unquote(lines[i].slice(info.keyCol).replace(/\s+#.*$/, "").trim());
+    }).filter((x) => x !== "");
+  }
+
+  /** Text with key `segs` set to a list: null, one plain value, or a flow list. */
+  function setList(text, segs, items) {
+    items = items.map((x) => x.trim()).filter(Boolean);
+    let lines = text.split(/\r?\n/);
+    const row = findKeyLine(lines, segs);
+    if (row >= 0) {
+      const drop = new Set(blockListRows(lines, row));
+      if (drop.size) lines = lines.filter((_, i) => !drop.has(i));
+    }
+    const flowItem = (x) => (/[,[\]{}#&*!|>%@`]/.test(x) ? JSON.stringify(x) : quote(x));
+    const yaml = items.length === 0 ? "null"
+      : items.length === 1 ? quote(items[0])
+        : `[${items.map(flowItem).join(", ")}]`;
+    return setValue(lines.join("\n"), segs, yaml);
+  }
+
   // ----------------------------------------------------------- editor
   class Editor {
     /**
@@ -648,5 +712,5 @@ const YamlEditor = (() => {
     }
   }
 
-  return { attach: (textarea, opts) => new Editor(textarea, opts), getValue, setValue, quote, highlight, contextAt, walk };
+  return { attach: (textarea, opts) => new Editor(textarea, opts), getValue, setValue, getList, setList, quote, highlight, contextAt, walk };
 })();

@@ -8,3 +8,9 @@ outputs/
 docs/claude/
 tts/.venv/
 tts/uv.lock
+
+# Audio header index cache written by dataloaders/index.py
+.soundstorm_index.tsv
+
+# Config files
+configs/soundstorm_small_6GB.yaml

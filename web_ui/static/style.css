@@ -887,8 +887,12 @@ input[type=range] {
 .completion-doc b { color: var(--text); font-weight: 500; }
 
 /* ---------- data folders ---------- */
-.dir-grid { display: grid; grid-template-columns: auto 1fr auto auto; gap: 6px 8px; align-items: center; margin-bottom: 10px; }
-.dir-grid > span { color: var(--muted); font-size: 12px; }
+.dir-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 8px; align-items: start; margin-bottom: 10px; }
+.dir-grid > span { color: var(--muted); font-size: 12px; padding-top: 7px; }
+.dir-list { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.dir-row { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: center; }
+.dir-row .btn.icon { padding-left: 8px; padding-right: 8px; }
+.dir-actions { display: flex; gap: 6px; }
 
 /* ---------- GPU memory estimate ---------- */
 .gpu-meter { margin-bottom: 10px; }

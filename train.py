@@ -18,7 +18,13 @@ from pytorch_lightning.cli import LightningCLI
 
 from dataloaders import SoundStormDataModule
 from models import SoundStormModule
-from utils.callbacks import GracefulStop, ValidationOptional
+from utils.callbacks import GpuMemoryGuard, GracefulStop, ValidationOptional
+
+
+class SoundStormCLI(LightningCLI):
+    def add_arguments_to_parser(self, parser) -> None:
+        # The token cache (data.use_cache) is encoded with the model's codec.
+        parser.link_arguments("model.codec_name", "data.codec_name")
 
 
 def main() -> None:
@@ -29,14 +35,17 @@ def main() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
     # Use TF32 tensor cores for float32 matmuls on Ampere+ GPUs.
     torch.set_float32_matmul_precision("high")
-    LightningCLI(
+    SoundStormCLI(
         SoundStormModule,
         SoundStormDataModule,
         save_config_kwargs={"overwrite": True},
         # Added on top of the callbacks listed in the YAML: GracefulStop saves
         # interrupted.ckpt on Ctrl+C or when the web UI requests a stop;
         # ValidationOptional keeps checkpoints working without a val set.
-        trainer_defaults={"callbacks": [GracefulStop(), ValidationOptional()]},
+        # GpuMemoryGuard warns when GPU memory spills to system RAM (Windows).
+        trainer_defaults={
+            "callbacks": [GracefulStop(), ValidationOptional(), GpuMemoryGuard()]
+        },
     )
 
 

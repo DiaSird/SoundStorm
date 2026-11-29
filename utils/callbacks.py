@@ -83,3 +83,48 @@ class ValidationOptional(pl.Callback):
                 callback.save_top_k = 1
                 # Normally it saves after validation; without one, save at epoch end.
                 callback._save_on_train_epoch_end = True
+
+
+class GpuMemoryGuard(pl.Callback):
+    """Warn when training uses (nearly) all GPU memory.
+
+    On Windows the NVIDIA driver does not raise an out-of-memory error by
+    default: allocations beyond the GPU memory spill to system RAM, and a
+    step becomes ~40x slower (RTX 3060 6 GB: 151 ms -> 6250 ms). This
+    callback logs the peak memory and prints a warning once when the peak
+    reserved memory passes `warn_fraction` of the GPU. Fix it with a smaller
+    data.batch_seconds / batch_size (use trainer.accumulate_grad_batches for
+    a larger effective batch), or set "CUDA - Sysmem Fallback Policy" to
+    "Prefer No Sysmem Fallback" in the NVIDIA Control Panel to get a clear
+    out-of-memory error instead.
+    """
+
+    def __init__(
+        self, warn_fraction: float = 0.92, log_every_n_steps: int = 50
+    ) -> None:
+        self.warn_fraction = warn_fraction
+        self.log_every_n_steps = log_every_n_steps
+        self.warned = False
+
+    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
+        import torch
+
+        if not torch.cuda.is_available() or pl_module.device.type != "cuda":
+            return
+        step = trainer.global_step
+        if step % self.log_every_n_steps and step > 20:
+            return
+        device = pl_module.device
+        total = torch.cuda.get_device_properties(device).total_memory
+        peak = torch.cuda.max_memory_reserved(device)
+        pl_module.log(
+            "gpu/peak_reserved_gb", peak / 2**30, on_step=True, on_epoch=False
+        )
+        if not self.warned and peak > self.warn_fraction * total:
+            self.warned = True
+            print(
+                f"[gpu] peak reserved memory {peak / 2**30:.2f} GB of {total / 2**30:.2f} GB. "
+                "If steps are slow, memory is spilling to system RAM: lower "
+                "data.batch_seconds (or batch_size) and raise trainer.accumulate_grad_batches.",
+                flush=True,
+            )
