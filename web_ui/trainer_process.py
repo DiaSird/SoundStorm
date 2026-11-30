@@ -159,8 +159,10 @@ class TrainingRun:
         root_dir: Path,
         name: str,
         resume_from: Path | None = None,
+        cache_only: bool = False,
     ) -> None:
         self.run_id = run_id
+        self.cache_only = cache_only
         self.name = name
         self.config_file = config_file
         self.root_dir = root_dir
@@ -177,7 +179,7 @@ class TrainingRun:
         cmd = [
             sys.executable,
             "train.py",
-            "fit",
+            "cache" if cache_only else "fit",
             "-c",
             str(config_file),
             f"--trainer.default_root_dir={root_dir}",
@@ -228,6 +230,10 @@ class TrainingRun:
     def interrupt(self) -> None:
         """Same as Ctrl+C: save interrupted.ckpt, then exit cleanly."""
         if self.running:
+            if self.cache_only:  # finished shards are kept: rerun to resume
+                self.kill()
+                self.stop_mode = "interrupt"
+                return
             self.stop_mode = self.stop_mode or "interrupt"
             self.stop_file.write_text("stop", encoding="utf-8")
 
@@ -291,6 +297,7 @@ class TrainingRun:
         return {
             "run_id": self.run_id,
             "name": self.name,
+            "cache_only": self.cache_only,
             "state": state,
             "returncode": self.returncode,
             "elapsed_s": round(end - self.started, 1),
@@ -311,13 +318,22 @@ class TrainingManager:
         self.run: TrainingRun | None = None
         self.lock = threading.Lock()
 
-    def start(self, text: str, name: str, resume_run_id: str | None = None) -> dict:
-        """Start a new run, or resume `resume_run_id` from its newest checkpoint."""
+    def start(
+        self,
+        text: str,
+        name: str,
+        resume_run_id: str | None = None,
+        cache_only: bool = False,
+    ) -> dict:
+        """Start a new run, or resume `resume_run_id` from its newest checkpoint.
+
+        cache_only: only build the token cache (`python train.py cache`).
+        """
         with self.lock:
             if self.run and self.run.running:
                 raise ApiError("train_running", status=HTTPStatus.CONFLICT)
             resume_from = None
-            if resume_run_id:
+            if resume_run_id and not cache_only:
                 root_dir = run_dir(resume_run_id)
                 resume_from = find_resume_checkpoint(root_dir)
                 if resume_from is None:
@@ -330,14 +346,19 @@ class TrainingManager:
                         root_dir / f"config.{time.strftime('%Y%m%d-%H%M%S')}.yaml"
                     )
             else:
-                run_id = time.strftime("%Y%m%d-%H%M%S")
+                run_id = time.strftime("%Y%m%d-%H%M%S") + ("-cache" if cache_only else "")
                 root_dir = RUNS_DIR / run_id
                 root_dir.mkdir(parents=True, exist_ok=True)
             # Keep the exact config used for this run next to its logs.
             config_file = root_dir / "config.yaml"
             config_file.write_text(text, encoding="utf-8")
             self.run = TrainingRun(
-                run_id, config_file, root_dir, name or "untitled", resume_from
+                run_id,
+                config_file,
+                root_dir,
+                name or "untitled",
+                resume_from,
+                cache_only=cache_only,
             )
             return self.run.status(0)
 

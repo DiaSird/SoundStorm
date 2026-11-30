@@ -58,6 +58,10 @@ class SegmentDataset(Dataset):
         return i, resample(to_mono(wav), rate, self.sample_rate)
 
 
+def default_workers() -> int:
+    return max(1, min(8, (os.cpu_count() or 2) // 2))
+
+
 def split_file(frames: int, rate: int, chunk_seconds: float) -> list[tuple[int, int]]:
     """Equal chunks of about `chunk_seconds`: [(start, length)] in file samples."""
     n = max(1, round(frames / rate / chunk_seconds))
@@ -73,7 +77,10 @@ def load_plan(src: Path, out: Path, min_seconds: float) -> list[tuple[str, int, 
 
     if plan.is_file():
         rels = plan.read_text(encoding="utf-8").splitlines()
-        new = len(info) - len(rels)
+        planned = {str(src / rel) for rel in rels}
+        new = sum(
+            1 for p, (f, r) in info.items() if p not in planned and f >= min_seconds * r
+        )
         if new > 0:
             print(f"[plan] {new} files are not in {plan} and are ignored", flush=True)
     else:
@@ -97,60 +104,28 @@ def load_plan(src: Path, out: Path, min_seconds: float) -> list[tuple[str, int, 
     return rows
 
 
-def encode_shard(codec, files, args, loader_kwargs) -> tuple[np.ndarray, dict]:
-    segments = []
-    for path, frames, rate in files:
-        for start, length in split_file(frames, rate, args.chunk_seconds):
-            segments.append((path, start, length, rate))
+def shard_segments(files, chunk_seconds: float) -> list[tuple[str, int, int, int]]:
+    """(path, start, length, rate) of one shard, shortest first so that each
+    Mimi batch holds similar lengths."""
+    segments = [
+        (path, start, length, rate)
+        for path, frames, rate in files
+        for start, length in split_file(frames, rate, chunk_seconds)
+    ]
+    segments.sort(key=lambda s: s[2] / s[3])
+    return segments
 
-    # Decode in order of length so each batch holds similar lengths.
-    order = sorted(range(len(segments)), key=lambda i: segments[i][2] / segments[i][3])
-    dataset = SegmentDataset([segments[i] for i in order], codec.sample_rate)
-    loader = DataLoader(dataset, batch_size=None, **loader_kwargs)
 
-    codes: list[np.ndarray | None] = [None] * len(segments)
-    budget = int(args.batch_seconds * codec.sample_rate)
-    pending: list[tuple[int, torch.Tensor]] = []
-
-    def flush() -> None:
-        if not pending:
-            return
-
-        longest = max(w.shape[0] for _, w in pending)
-        batch = torch.zeros(len(pending), longest)
-
-        for row, (_, w) in enumerate(pending):
-            batch[row, : w.shape[0]] = w
-        out = codec.encode(
-            batch.to(codec.device), args.num_codebooks
-        ).cpu()  # (B, K, T)
-
-        for row, (j, w) in enumerate(pending):
-            t = codec.num_frames(w.shape[0])
-            codes[order[j]] = out[row, :, :t].T.numpy().astype(np.uint16)
-        pending.clear()
-
-    for j, wav in loader:
-        if wav.numel() < codec.frame_size:
-            continue  # unreadable or shorter than one frame
-        if (
-            pending
-            and (len(pending) + 1) * max(wav.shape[0], pending[-1][1].shape[0]) > budget
-        ):
-            flush()
-        pending.append((j, wav))
-    flush()
-
+def shard_arrays(segments, codes, src: Path, num_codebooks: int) -> tuple[np.ndarray, dict]:
+    """Concatenate the codes of one shard and build its index."""
     keep = [i for i, c in enumerate(codes) if c is not None]
     lengths = np.array([codes[i].shape[0] for i in keep], np.int64)
     offsets = np.concatenate([[0], np.cumsum(lengths)[:-1]]).astype(np.int64)
     tokens = (
         np.concatenate([codes[i] for i in keep])
         if keep
-        else np.zeros((0, args.num_codebooks), np.uint16)
+        else np.zeros((0, num_codebooks), np.uint16)
     )
-
-    src = Path(args.src).resolve()
     index = {
         "rel": np.array(
             [os.path.relpath(segments[i][0], src).replace(os.sep, "/") for i in keep]
@@ -159,8 +134,67 @@ def encode_shard(codec, files, args, loader_kwargs) -> tuple[np.ndarray, dict]:
         "offset": offsets,
         "length": lengths,
     }
-
     return tokens, index
+
+
+def encode_shards(codec, shards, args, loader_kwargs, on_shard) -> None:
+    """Encode several shards through ONE DataLoader.
+
+    Spawning the decoding workers costs ~5 s each on Windows; a loader per
+    shard spent ~20 s of every ~50 s shard on that. The workers now decode
+    the next shard while the GPU finishes the current one.
+
+    shards: [(k, segments)]; on_shard(k, tokens, index) is called in order.
+    """
+    flat = [seg for _, segs in shards for seg in segs]
+    ends = np.cumsum([len(segs) for _, segs in shards]).tolist()
+    loader = DataLoader(
+        SegmentDataset(flat, codec.sample_rate), batch_size=None, **loader_kwargs
+    )
+    src = Path(args.src).resolve()
+    codes: list[np.ndarray | None] = [None] * len(flat)
+    budget = int(args.batch_seconds * codec.sample_rate)
+    pending: list[tuple[int, torch.Tensor]] = []
+    current = 0  # index into `shards`
+
+    def flush() -> None:
+        if not pending:
+            return
+        longest = max(w.shape[0] for _, w in pending)
+        batch = torch.zeros(len(pending), longest, pin_memory=codec.device.type == "cuda")
+        for row, (_, w) in enumerate(pending):
+            batch[row, : w.shape[0]] = w
+        out = codec.encode(
+            batch.to(codec.device, non_blocking=True), args.num_codebooks
+        ).cpu()  # (B, K, T)
+        for row, (j, w) in enumerate(pending):
+            t = codec.num_frames(w.shape[0])
+            codes[j] = out[row, :, :t].T.numpy().astype(np.uint16)
+        pending.clear()
+
+    def finish(t: int) -> None:
+        flush()
+        k, segs = shards[t]
+        begin = ends[t] - len(segs)
+        tokens, index = shard_arrays(segs, codes[begin : ends[t]], src, args.num_codebooks)
+        codes[begin : ends[t]] = [None] * len(segs)  # free memory
+        on_shard(k, tokens, index)
+
+    for j, wav in loader:  # items arrive in order
+        while j >= ends[current]:
+            finish(current)
+            current += 1
+        if wav.numel() < codec.frame_size:
+            continue  # unreadable or shorter than one frame
+        if (
+            pending
+            and (len(pending) + 1) * max(wav.shape[0], pending[-1][1].shape[0]) > budget
+        ):
+            flush()
+        pending.append((j, wav))
+    while current < len(shards):
+        finish(current)
+        current += 1
 
 
 def save_shard(out: Path, k: int, tokens: np.ndarray, index: dict) -> None:
@@ -184,7 +218,7 @@ def pretokenize(
     batch_seconds: float = 60.0,
     min_seconds: float = 0.5,
     files_per_shard: int = 2000,
-    workers: int = 4,
+    workers: int | None = None,
     device: str | None = None,
 ) -> None:
     """Encode every audio file under `src` into the token folder `out`.
@@ -192,7 +226,11 @@ def pretokenize(
     Resumes an unfinished run and marks the folder complete at the end
     (see `dataloaders.tokens.is_complete`). Also used by the data module to
     build its token cache (`data.use_cache`).
+
+    workers: audio decoding processes; None = half the CPU threads (max 8).
     """
+    if workers is None:
+        workers = default_workers()
     args = SimpleNamespace(
         src=src,
         chunk_seconds=chunk_seconds,
@@ -242,27 +280,32 @@ def pretokenize(
 
     loader_kwargs = {
         "num_workers": workers,
-        "prefetch_factor": 4 if workers else None,
+        # Short clips (Common Voice) need a deep queue to keep the GPU busy.
+        "prefetch_factor": 16 if workers else None,
     }
-    done_hours, t0 = 0.0, time.time()
-
+    todo = []
     for k in range(num_shards):
-        part = files[k * files_per_shard : (k + 1) * files_per_shard]
-        hours = sum(f / r for _, f, r in part) / 3600
-        if (out / f"shard_{k:05d}.index.npz").is_file():
-            continue
+        if not (out / f"shard_{k:05d}.index.npz").is_file():
+            part = files[k * files_per_shard : (k + 1) * files_per_shard]
+            todo.append((k, shard_segments(part, chunk_seconds)))
+    hours = {k: sum(s[2] / s[3] for s in segs) / 3600 for k, segs in todo}
+    done_hours, t0, last = 0.0, time.time(), [time.time()]
 
-        started = time.time()
-        tokens, index = encode_shard(mimi, part, args, loader_kwargs)
-
+    def on_shard(k: int, tokens: np.ndarray, index: dict) -> None:
+        nonlocal done_hours
         save_shard(out, k, tokens, index)
-        done_hours += hours
-        speed = hours * 3600 / max(time.time() - started, 1e-6)
+        now = time.time()
+        done_hours += hours[k]
         print(
-            f"shard {k + 1}/{num_shards}: {hours:.2f} h in {time.time() - started:.0f} s "
-            f"({speed:.0f}x real time, {done_hours:.1f} h this run, {time.time() - t0:.0f} s)",
+            f"shard {k + 1}/{num_shards}: {hours[k]:.2f} h in {now - last[0]:.0f} s "
+            f"({hours[k] * 3600 / max(now - last[0], 1e-6):.0f}x real time, "
+            f"{done_hours:.1f} h this run, {now - t0:.0f} s)",
             flush=True,
         )
+        last[0] = now
+
+    if todo:
+        encode_shards(mimi, todo, args, loader_kwargs, on_shard)
 
     # Written last: a complete folder is used as is, without scanning `src`.
     meta["complete"] = True
@@ -304,7 +347,9 @@ def main() -> None:
     )
     p.add_argument("--min-seconds", type=float, default=0.5, help="Skip shorter files")
     p.add_argument("--files-per-shard", type=int, default=2000)
-    p.add_argument("--workers", type=int, default=4, help="Audio decoding processes")
+    p.add_argument(
+        "--workers", type=int, default=None, help="Audio decoding processes (default: half the CPU threads, max 8)"
+    )
     p.add_argument("--device", default=None, help="Default: cuda if available")
     a = p.parse_args()
     try:

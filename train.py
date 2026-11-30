@@ -8,6 +8,10 @@ Usage:
 Resume an interrupted run (model, optimizer, scheduler and step are restored):
     python train.py fit -c <same config.yaml> --ckpt_path <run>/checkpoints/last.ckpt
 Ctrl+C saves <checkpoints>/interrupted.ckpt before exiting (see utils/callbacks.py).
+
+Only build the Mimi token cache of the config's audio folders (data.use_cache),
+without training; `fit` later starts training right away:
+    python train.py cache -c configs/soundstorm_small_6GB.yaml
 """
 
 import io
@@ -35,6 +39,9 @@ def main() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
     # Use TF32 tensor cores for float32 matmuls on Ampere+ GPUs.
     torch.set_float32_matmul_precision("high")
+    if len(sys.argv) > 1 and sys.argv[1] == "cache":
+        build_cache(sys.argv[2:])
+        return
     SoundStormCLI(
         SoundStormModule,
         SoundStormDataModule,
@@ -47,6 +54,19 @@ def main() -> None:
             "callbacks": [GracefulStop(), ValidationOptional(), GpuMemoryGuard()]
         },
     )
+
+
+def build_cache(args: list[str]) -> None:
+    """Parse the same config as `fit` and run only the data preparation."""
+    cli = SoundStormCLI(
+        SoundStormModule, SoundStormDataModule, args=args, run=False,
+        save_config_callback=None,
+    )
+    if not cli.datamodule.hparams.use_cache:
+        print("[cache] data.use_cache is false: nothing to build", flush=True)
+        return
+    cli.datamodule.prepare_data()
+    print("[cache] all token caches are complete", flush=True)
 
 
 # The guard is required on Windows: DataLoader workers are started with

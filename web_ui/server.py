@@ -581,6 +581,7 @@ class Handler(BaseHTTPRequestHandler):
                         str(body.get("text", "")),
                         str(body.get("name", "")),
                         body.get("resume_run_id") or None,
+                        cache_only=bool(body.get("cache_only")),
                     )
                 )
             elif path == "/api/train/interrupt":

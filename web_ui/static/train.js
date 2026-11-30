@@ -293,22 +293,25 @@ function renderEstimate(res, error) {
 }
 
 // ------------------------------------------------------------ training
-async function startTraining(resume = false) {
+/** cacheOnly: only build the Mimi token cache (`python train.py cache`), no training. */
+async function startTraining(resume = false, cacheOnly = false) {
   const text = $("#config-editor").value;
   if (!text.trim()) { toast(t("train.empty"), "error"); return; }
   const run = train.selectedRun;
-  const question = resume ? t("train.confirmResume", { v: run.run_id, c: run.ckpt }) : t("train.confirmStart");
+  const question = cacheOnly ? t("train.confirmCache")
+    : resume ? t("train.confirmResume", { v: run.run_id, c: run.ckpt }) : t("train.confirmStart");
   if (!confirm(question)) return;
   try {
     const status = await api("/api/train/start", {
       text, name: train.configName || "unsaved", resume_run_id: resume ? run.run_id : null,
+      cache_only: cacheOnly,
     });
     train.nextLine = 0;
     train.runId = status.run_id;
     $("#train-log").textContent = "";
     // The server unloads the inference model to free GPU memory.
     if (state.status) { state.status.loaded = false; state.status.model = null; renderModel(); }
-    toast(t(resume ? "train.resumed" : "train.started"));
+    toast(t(cacheOnly ? "train.cacheStarted" : resume ? "train.resumed" : "train.started"));
     await refreshRuns();
     await pollTraining();
   } catch (err) {
@@ -425,6 +428,7 @@ function renderTrainState() {
   $("#train-dir").textContent = s.root_dir ? t("train.outputDir", { v: s.root_dir }) : "";
   const alive = ["running", "interrupting"].includes(s.state);
   $("#train-start").disabled = alive;
+  $("#train-cache").disabled = alive;
   $("#train-interrupt").disabled = s.state !== "running";
   $("#train-kill").disabled = !alive;
   $("#train-resume").disabled = alive || !train.selectedRun?.ckpt;
@@ -496,6 +500,7 @@ async function bootTrain() {
   $("#config-save-as").onclick = saveAs;
   $("#train-start").onclick = () => startTraining(false);
   $("#train-resume").onclick = () => startTraining(true);
+  $("#train-cache").onclick = () => startTraining(false, true);
   $("#train-interrupt").onclick = interruptTraining;
   $("#train-kill").onclick = killTraining;
   $("#refresh-runs").onclick = refreshRuns;
